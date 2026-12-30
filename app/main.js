@@ -39,7 +39,7 @@ import { formatRupees, formatToday, escapeHtml } from "../lib/format.js";
 import { exportLedger, importLedger } from "../lib/db/repository.js";
 import { intentProviderChain } from "../lib/providers/index.js";
 import { understand, answerDraft, draftComplete, intentFor } from "../lib/intent/understand.js";
-import { getKey, getModel } from "../lib/settings.js";
+import { getKey, getModel, defaultSettings, saveSettings } from "../lib/settings.js";
 import { customerListHtml, sortChipsHtml, reportsHtml, customerScreenHtml, sheetHtml, money } from "./ui.js";
 import { createVoiceController } from "./voice.js";
 import { initSettingsUI, renderSettings, getSettings, settingsTitleKey, SETTINGS_PAGES } from "./settings-ui.js";
@@ -1719,7 +1719,35 @@ function capabilityNotice() {
   }
 }
 
+/**
+ * First run on a machine where the OpenCode local proxy is already running:
+ * start with OpenCode for STT + AI (the proxy injects the real key). Returns
+ * true when a reload was triggered so the rest of boot can stop.
+ */
+async function autoConfigureOpenCode() {
+  try {
+    if (globalThis.localStorage?.getItem("bol-khata:settings")) return false;
+    const res = await fetch("http://127.0.0.1:8787/health", {
+      signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(1200) : undefined,
+    });
+    if (!res.ok) return false;
+    const info = await res.json();
+    if (!info?.ok) return false;
+    saveSettings({
+      ...defaultSettings(),
+      stt: "opencode",
+      intent: "opencode",
+      keys: { opencode: "proxy" },
+    });
+    location.reload();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function boot() {
+  if (await autoConfigureOpenCode()) return;
   applyAppearance();
   mountIcons();
   try {
