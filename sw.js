@@ -9,7 +9,7 @@
  * Bump VERSION on every release; old caches are deleted on activate.
  */
 
-const VERSION = "bol-khata-v2.1.1";
+const VERSION = "bol-khata-v2.2.0";
 
 const SHELL = [
   "./",
@@ -31,6 +31,9 @@ const SHELL = [
   "./lib/i18n.js",
   "./lib/settings.js",
   "./lib/report.js",
+  "./lib/bankreport.js",
+  "./lib/ledgerScan.js",
+  "./lib/auth.js",
   "./lib/intent/answers.js",
   "./lib/db/repository.js",
   "./lib/intent/grammar.js",

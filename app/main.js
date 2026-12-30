@@ -15,6 +15,8 @@ import {
   applyCommand,
   undoLast,
   createCustomer,
+  updateCustomer,
+  importEntries,
   reminderMessage,
   setLangPersisted,
   setSortPersisted,
@@ -29,6 +31,9 @@ import { phrase } from "../lib/speech/phrases.js";
 import { t, tf, label, bilingual, setLang } from "../lib/i18n.js";
 import { yesNo, reportRequest, isLookup } from "../lib/intent/answers.js";
 import { reportText, duesText, statementText, periodTxns, totals, whatsappLink, telegramLink } from "../lib/report.js";
+import { buildBankStatement, bankStatementCsv, bankStatementHtml, parseDateInput, defaultBankRange } from "../lib/bankreport.js";
+import { scanLedgerImage } from "../lib/ledgerScan.js";
+import * as auth from "../lib/auth.js";
 import { initVoices, speak, cancelSpeech } from "../lib/speech/speak.js";
 import { formatRupees, formatToday, escapeHtml } from "../lib/format.js";
 import { exportLedger, importLedger } from "../lib/db/repository.js";
@@ -100,6 +105,7 @@ const els = {
   nav: $("nav"),
   micSlot: $("micSlot"),
   mic: $("mic"),
+  lock: $("lock"),
 };
 
 let view = null;
@@ -112,21 +118,26 @@ let speechTurn = 0;
 let voiceState = "idle"; // idle | listening | processing
 let voiceMode = "hold";
 let lastInput = { source: "text", text: "" };
+let lastHeard = ""; // latest voice words, kept so typing can continue after a mic failure
 let noKeyNoticeShown = false;
 let micReady = false;
+let locked = false;
+let pendingAuth = null; // { heard, run } for the voice-entry password check
+let voiceDraft = false; // an open draft that started from voice needs the password check on save
 
 /* ---------------- voice ---------------- */
 
 const voice = createVoiceController({
   getSettings,
   getLang: () => state.lang,
-  getNames: () => state.customers.map((c) => c.name),
+  getNames: () => state.customers.flatMap((c) => [c.name, ...(Array.isArray(c.aliases) ? c.aliases : [])]),
   onState: (next) => {
     voiceState = next;
     if (next === "listening") {
       cancelSpeech(); // listening starts mid-reply: stop talking over the shopkeeper
       micReady = false;
       els.interim.textContent = "";
+      lastHeard = "";
     } else if (next === "idle" && !state.busy) {
       els.interim.textContent = "";
     }
@@ -138,14 +149,35 @@ const voice = createVoiceController({
     render();
   },
   onInterim: (text) => {
+    lastHeard = text;
     els.interim.textContent = `“${text}”`;
   },
   onLevel: (level) => {
     els.listen.style.setProperty("--level", level.toFixed(2));
   },
-  onTranscript: (text, meta) => handleTranscript(text, { source: "voice", engine: meta.engine }),
+  onTranscript: (text, meta) => {
+    lastHeard = text;
+    handleTranscript(text, { source: "voice", engine: meta.engine });
+  },
   onError: handleVoiceError,
 });
+
+/**
+ * Seamless typing fallback: keep any words already heard and open the typing
+ * field. If a question is open, leave it open underneath so the typed answer
+ * finishes the same turn instead of starting over.
+ */
+function voiceFallbackToType(withNotice = true) {
+  if (withNotice) showNotice({ titleKey: "app.micFailedTyping" });
+  if (view && DECISIONS.has(view.type)) {
+    if (lastHeard) els.text.value = lastHeard;
+    typingOpen = true;
+    render();
+    els.text.focus();
+  } else {
+    openType(lastHeard);
+  }
+}
 
 function handleVoiceError(code, meta = {}) {
   const note = (titleKey, bodyKey) => showNotice({ titleKey, bodyKey });
@@ -158,18 +190,23 @@ function handleVoiceError(code, meta = {}) {
     case "not-allowed":
     case "service-not-allowed":
       note("app.denied", "app.deniedBody");
+      voiceFallbackToType();
       break;
     case "audio-capture":
       note("app.noMic", "app.noMicBody");
+      voiceFallbackToType();
       break;
     case "network":
       note("app.network", "app.networkBody");
+      voiceFallbackToType();
       break;
     case "insecure":
       note("app.insecure", "app.insecureBody");
+      voiceFallbackToType(false);
       break;
     case "unsupported":
       note("app.notSupported", "app.notSupportedBody");
+      voiceFallbackToType(false);
       break;
     case "no-speech":
       setView(errorView("empty"));
@@ -217,6 +254,7 @@ function onRoute() {
   typingOpen = false;
   if (view && DECISIONS.has(view.type)) abandonDecision();
   view = null;
+  pendingAuth = null;
   if (route.screen === "settings") renderSettings(route.id);
   window.scrollTo(0, 0);
   render();
@@ -503,6 +541,68 @@ function errorView(hintCode, heard = "") {
   return { type: "error", titleKey: hintCode === "empty" ? "app.noSpeech" : "app.notSaved", hint, heard };
 }
 
+/* ---------------- security: lock screen and voice-entry password ---------------- */
+
+function voiceGuardActive() {
+  const account = auth.getAccount();
+  return Boolean(account && account.voiceGuard);
+}
+
+/** A voice result that could write to the ledger (credit, payment or entry question). */
+function needsVoiceGuard(result) {
+  if (!result || !voiceGuardActive()) return false;
+  const intent = result.command?.intent;
+  if (intent === "add_credit" || intent === "record_payment") return true;
+  return intent === "clarify" && (result.action === "add_credit" || result.action === "record_payment");
+}
+
+function renderLock() {
+  const el = els.lock;
+  if (!el) return;
+  if (!locked) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  const L = state.lang;
+  const account = auth.getAccount();
+  el.hidden = false;
+  el.innerHTML = `
+    <form class="lock-card" id="lockForm" autocomplete="off">
+      <span class="seal accent">${icon("safe")}</span>
+      <h1>${label("auth.lockTitle", {}, L)}</h1>
+      <p class="hint">${label("auth.lockSub", {}, L)}</p>
+      <label class="labelled"><span>${label("auth.username", {}, L)}</span>
+        <input class="field" id="lockUser" name="username" type="text" maxlength="40"
+          value="${escapeHtml(account?.username || "")}" autocomplete="username" required /></label>
+      <label class="labelled"><span>${label("auth.password", {}, L)}</span>
+        <input class="field" id="lockPass" name="password" type="password" autocomplete="current-password" required /></label>
+      <p id="lockError" class="set-status set-status--error" role="alert" hidden></p>
+      <button class="btn btn--main" type="submit">${icon("done")}${label("auth.unlock", {}, L)}</button>
+    </form>`;
+  const form = el.querySelector("#lockForm");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const error = el.querySelector("#lockError");
+    const ok = await auth.verifyLogin(form.username.value, form.password.value);
+    if (!ok) {
+      error.hidden = false;
+      error.textContent = t("auth.wrong", state.lang);
+      form.password.value = "";
+      form.password.focus();
+      return;
+    }
+    locked = false;
+    renderLock();
+    render();
+    capabilityNotice();
+  });
+  setTimeout(() => {
+    const field = el.querySelector(account?.username ? "#lockPass" : "#lockUser");
+    field?.focus();
+  }, 40);
+}
+
 /* ---------------- turn handling ---------------- */
 
 async function handleTranscript(text, { source = "text", engine = "text" } = {}) {
@@ -545,18 +645,43 @@ async function handleTranscript(text, { source = "text", engine = "text" } = {})
     const decision = understand({ transcript: trimmed, roster: roster(), rules, ai: reading.ai });
 
     if (decision.kind === "ask") {
-      if (state.held) speakText(say("heldLost"));
-      state.held = null;
-      state.pending = null;
-      state.draft = decision.draft;
-      state.lastResult = null;
-      showDraft(decision.draft);
+      const beginDraft = () => {
+        if (state.held) speakText(say("heldLost"));
+        state.held = null;
+        state.pending = null;
+        state.draft = decision.draft;
+        state.lastResult = null;
+        showDraft(decision.draft);
+      };
+      // A voice question might be setting up an entry: lock it behind the password.
+      if (source === "voice" && voiceGuardActive()) {
+        if (state.held) speakText(say("heldLost"));
+        state.held = null;
+        state.pending = null;
+        state.draft = null;
+        state.lastResult = null;
+        pendingAuth = { heard: trimmed, run: beginDraft };
+        setView({ type: "verify", heard: trimmed, error: "" });
+      } else {
+        beginDraft();
+      }
     } else {
       const result = { ...decision.result, transcript: trimmed, engine, needsConfirm: decision.confirm };
       // A new entry replaces any half-finished question; reading does not.
       if (["add_credit", "record_payment", "clarify"].includes(result.command.intent)) state.draft = null;
       state.lastResult = result;
-      await routeResult(result);
+      if (source === "voice" && needsVoiceGuard(result)) {
+        pendingAuth = {
+          heard: trimmed,
+          run: () => {
+            state.lastResult = result;
+            return routeResult(result);
+          },
+        };
+        setView({ type: "verify", heard: trimmed, error: "" });
+      } else {
+        await routeResult(result);
+      }
     }
     if (reading.failed) {
       showNotice({ titleKey: "app.aiTag", bodyKey: "app.aiFailed", vars: { provider: reading.failed }, settings: true });
@@ -581,7 +706,10 @@ async function askAi(transcript) {
   if (!chain.length || !navigator.onLine) return { ai: null };
 
   els.listenTitle.innerHTML = label("app.aiThinking", {}, state.lang);
-  const names = state.customers.map((c) => (c.note ? `${c.name} (${c.note})` : c.name));
+  const names = state.customers.map((c) => {
+    const also = Array.isArray(c.aliases) && c.aliases.length ? `; also called ${c.aliases.join(", ")}` : "";
+    return c.note ? `${c.name} (${c.note}${also})` : `${c.name}${also ? ` (${also.slice(2)})` : ""}`;
+  });
   for (const provider of chain) {
     try {
       const ai = await provider.parseIntent(transcript, {
@@ -1027,8 +1155,17 @@ async function exportBackup() {
   const warning = state.lang === "en" ? t("set.exportWarn", "en") : `${t("set.exportWarn", "hi")}\n\n${t("set.exportWarn", "en")}`;
   if (!window.confirm(warning)) return;
   const data = await exportLedger();
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const name = `bol-khata-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const bridge = globalThis.AndroidBridge;
+  if (bridge && typeof bridge.saveText === "function") {
+    try {
+      bridge.saveText(name, "application/json", bytesToBase64(new TextEncoder().encode(JSON.stringify(data, null, 2))));
+      return;
+    } catch {
+      /* fall through to the browser path */
+    }
+  }
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const file = typeof File === "function" ? new File([blob], name, { type: "application/json" }) : null;
   try {
     if (file && navigator.canShare?.({ files: [file] })) {
@@ -1077,6 +1214,159 @@ async function importBackup(text) {
   navigate("#home");
 }
 
+/* ---------------- bank statement download / print ---------------- */
+
+function bankRange() {
+  const now = Date.now();
+  const fallback = defaultBankRange(now);
+  const from = parseDateInput(state.report.bankFrom || fallback.from, false) ?? parseDateInput(fallback.from, false);
+  const to = parseDateInput(state.report.bankTo || fallback.to, true) ?? parseDateInput(fallback.to, true);
+  return { from, to };
+}
+
+function bankData() {
+  const { from, to } = bankRange();
+  return buildBankStatement({ customers: state.customers, txns: state.txns, from, to });
+}
+
+function saveBlobFile(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function downloadTextFile(name, text, mime) {
+  // Inside the Android app the WebView cannot download blob: URLs, so the
+  // native bridge saves the file into Downloads and shows a toast.
+  const bridge = globalThis.AndroidBridge;
+  if (bridge && typeof bridge.saveText === "function") {
+    try {
+      bridge.saveText(name, mime, bytesToBase64(new TextEncoder().encode(text)));
+      return true;
+    } catch {
+      /* fall back to the browser download */
+    }
+  }
+  saveBlobFile(name, new Blob([text], { type: mime }));
+  return false;
+}
+
+function downloadBankCsv() {
+  const data = bankData();
+  const csv = `\ufeff${bankStatementCsv(data, { now: Date.now() })}`;
+  const day = new Date().toISOString().slice(0, 10);
+  downloadTextFile(`bol-khata-bank-statement-${day}.csv`, csv, "text/csv;charset=utf-8");
+  showNotice({ titleKey: "bank.saved" });
+}
+
+function printBankStatement() {
+  const data = bankData();
+  const html = bankStatementHtml(data, { now: Date.now() });
+  const win = window.open("", "_blank");
+  if (win) {
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    setTimeout(() => {
+      try {
+        win.print();
+      } catch {
+        /* the user can still press Ctrl+P in the opened statement */
+      }
+    }, 500);
+    return;
+  }
+  downloadTextFile("bol-khata-bank-statement.html", html, "text/html;charset=utf-8");
+  showNotice({ titleKey: "bank.saved" });
+}
+
+/* ---------------- paper ledger scan ---------------- */
+
+function imageToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const max = 1600;
+        const scale = Math.min(1, max / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+        canvas.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL("image/jpeg", 0.82));
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("image_load_failed"));
+    };
+    img.src = url;
+  });
+}
+
+async function handleScanFile(file) {
+  if (!file) return;
+  setView({ type: "scan", stage: "working" });
+  let dataUrl;
+  try {
+    dataUrl = await imageToDataUrl(file);
+  } catch {
+    setView({ type: "scan", stage: "error", message: t("scan.imageFail", state.lang) });
+    return;
+  }
+  const names = state.customers.flatMap((c) => [c.name, ...(Array.isArray(c.aliases) ? c.aliases : [])]);
+  const result = await scanLedgerImage(dataUrl, { settings: getSettings(), names });
+  if (!result.ok) {
+    const message =
+      result.error === "no_vision_key"
+        ? t("scan.keyHelp", state.lang)
+        : tf("scan.failed", { reason: result.error }, state.lang);
+    setView({ type: "scan", stage: "error", message });
+    return;
+  }
+  if (!result.entries.length) {
+    setView({ type: "scan", stage: "error", message: t("scan.none", state.lang) });
+    return;
+  }
+  setView({
+    type: "scan",
+    stage: "review",
+    entries: result.entries.map((entry) => ({ ...entry, checked: true })),
+  });
+}
+
+async function importScanned() {
+  if (!view || view.type !== "scan" || view.stage !== "review") return;
+  const entries = [];
+  view.entries.forEach((entry, index) => {
+    const box = els.status.querySelector(`[data-scan-check="${index}"]`);
+    if (box && box.checked) entries.push(entry);
+  });
+  if (!entries.length) return;
+  const result = await importEntries(
+    entries.map(({ name, kind, amount, items, at }) => ({ name, kind, amount, items, at }))
+  );
+  view = null;
+  render();
+  showNotice({ titleKey: "scan.title", body: tf("scan.done", { n: result.added }, state.lang) });
+}
+
 function changeLanguage(code) {
   setLangPersisted(code);
   setLang(state.lang);
@@ -1103,11 +1393,15 @@ const ACTIONS = {
   dismiss: () => {
     if (view?.type === "clarify") state.pending = null;
     if (view?.type === "ask") state.draft = null;
+    if (view?.type === "verify") {
+      pendingAuth = null;
+      if (view.fromDraft) state.draft = null;
+    }
     setView(null);
   },
   retry: () => retry(),
   type: () => {
-    const prefill = lastInput.source === "text" ? lastInput.text : "";
+    const prefill = lastInput.source === "text" ? lastInput.text : lastHeard;
     setView(null);
     openType(prefill);
   },
@@ -1145,6 +1439,16 @@ const ACTIONS = {
     if (customer) speakText(balanceSpeech(customer));
   },
   "speak-report": () => speakText(summaryReply(state.report.period).spoken),
+  "edit-customer": (el) => {
+    const customer = findCustomerById(el.dataset.id);
+    if (customer) setView({ type: "editCustomer", customer });
+  },
+  "scan-paper": () => setView({ type: "scan", stage: "pick" }),
+  "scan-again": () => setView({ type: "scan", stage: "pick" }),
+  "scan-cancel": () => setView(null),
+  "scan-import": () => importScanned(),
+  "bank-csv": () => downloadBankCsv(),
+  "bank-pdf": () => printBankStatement(),
 };
 
 async function onAction(event) {
@@ -1249,6 +1553,16 @@ els.reports.addEventListener("click", (event) => {
   render();
 });
 
+els.reports.addEventListener("change", (event) => {
+  const fromInput = event.target.closest("[data-bank-from]");
+  if (fromInput) {
+    state.report.bankFrom = fromInput.value;
+    return;
+  }
+  const toInput = event.target.closest("[data-bank-to]");
+  if (toInput) state.report.bankTo = toInput.value;
+});
+
 els.app.addEventListener("click", (event) => {
   if (event.target.closest("#screen-settings, #notice")) return;
   onAction(event);
@@ -1259,9 +1573,52 @@ els.status.addEventListener("submit", async (event) => {
   const form = event.target.closest("[data-form]");
   if (!form) return;
   event.preventDefault();
-  const value = String(new FormData(form).get("value") || "").trim();
+  const data = new FormData(form);
+  const formName = form.dataset.form || "";
+
+  if (formName === "voice-auth") {
+    const password = String(data.get("password") || "");
+    if (!password) return;
+    const pending = pendingAuth;
+    const ok = await auth.verifyPassword(password);
+    if (!ok) {
+      if (view?.type === "verify") {
+        view = { ...view, error: t("auth.voiceWrong", state.lang) };
+        render();
+        els.status.querySelector('[data-form="voice-auth"] input')?.focus();
+      }
+      return;
+    }
+    pendingAuth = null;
+    setView(null);
+    if (pending?.run) await pending.run();
+    return;
+  }
+
+  if (formName === "customer-edit") {
+    const id = form.dataset.id;
+    const name = String(data.get("name") || "").trim();
+    const aliases = String(data.get("aliases") || "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const note = String(data.get("note") || "").trim();
+    const phone = String(data.get("phone") || "").trim();
+    if (!id || !name) return;
+    try {
+      await updateCustomer(id, { name, aliases, note, phone });
+      setView(null);
+      render();
+      showNotice({ titleKey: "cust.saved" });
+    } catch (err) {
+      console.error("customer update failed", err);
+    }
+    return;
+  }
+
+  const value = String(data.get("value") || "").trim();
   if (!value) return;
-  if (form.dataset.form === "ask-amount") {
+  if (formName === "ask-amount") {
     const amount = Math.round(Number(value));
     if (amount > 0 && amount <= 1000000) await advanceDraft({ amount, amountOptions: [] });
   } else {
@@ -1272,6 +1629,13 @@ els.status.addEventListener("submit", async (event) => {
         : { newName: value, candidateIds: [] }
     );
   }
+});
+
+els.status.addEventListener("change", async (event) => {
+  const input = event.target.closest("[data-scan-file]");
+  if (!input || !input.files?.length) return;
+  const file = input.files[0];
+  await handleScanFile(file);
 });
 
 els.notice.addEventListener("click", (event) => {
@@ -1376,12 +1740,18 @@ async function boot() {
     onLanguage: changeLanguage,
     onExport: exportBackup,
     onImport: importBackup,
+    onLock: () => {
+      locked = true;
+      renderLock();
+    },
   });
   watchSystemMode(() => {
     if (route.screen === "settings") renderSettings(route.id);
   });
 
   placeControls();
+  if (auth.hasAccount()) locked = true;
+  renderLock();
   capabilityNotice();
   onRoute();
 

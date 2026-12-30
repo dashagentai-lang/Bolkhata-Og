@@ -8,6 +8,8 @@ node_modules/
 coverage/
 test-results/
 .cache/
+android/build/
+android/local.properties
 
 # Deployment tool output
 .vercel
@@ -18,3 +20,6 @@ test-results/
 *.swp
 .DS_Store
 Thumbs.db
+
+# APK signature sidecar
+*.idsig

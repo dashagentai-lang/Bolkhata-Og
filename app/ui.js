@@ -10,6 +10,7 @@
 import { t as plain, label, bilingual } from "../lib/i18n.js";
 import { formatNumber, formatRupees, formatTime, escapeHtml as esc } from "../lib/format.js";
 import { PERIODS, TXN_SORTS, CUSTOMER_SORTS, periodTxns, groupByDay, totals } from "../lib/report.js";
+import { defaultBankRange, dateText } from "../lib/bankreport.js";
 import { icon } from "./icons.js";
 
 const t = (key, lang) => label(key, {}, lang);
@@ -78,7 +79,10 @@ function customerRow(customer, lastTxn, lang) {
       ? lastTxn.items.join(", ")
       : plain(lastTxn.kind === "credit" ? "app.credit" : "app.payment", lang)
     : "";
-  const sub = [customer.note, relativeDay(customer.lastActivityAt, lang), last].filter(Boolean).join(" · ");
+  const also = Array.isArray(customer.aliases) && customer.aliases.length ? customer.aliases.join(", ") : "";
+  const sub = [customer.note, also ? `${plain("cust.nicknamesShort", lang)}: ${also}` : "", relativeDay(customer.lastActivityAt, lang), last]
+    .filter(Boolean)
+    .join(" · ");
   return `
     <li class="customer">
       <button class="row row--button" type="button" data-action="open-customer" data-id="${esc(customer.id)}">
@@ -94,7 +98,9 @@ export function customerListHtml(state) {
   const list = query
     ? state.customers.filter(
         (customer) =>
-          customer.name.toLowerCase().includes(query) || (customer.note || "").toLowerCase().includes(query)
+          customer.name.toLowerCase().includes(query) ||
+          (customer.note || "").toLowerCase().includes(query) ||
+          (Array.isArray(customer.aliases) && customer.aliases.some((alias) => alias.toLowerCase().includes(query)))
       )
     : state.customers;
   if (!list.length) return { html: "", empty: true, noMatch: Boolean(query) };
@@ -160,7 +166,22 @@ export function reportsHtml(state, now = Date.now()) {
     ${actionButton("speak-report", t("app.hear", lang), "suno")}
     <div class="sec-row"><h2 class="sec">${t("rep.entries", lang)} · ${entries.length}</h2></div>
     <div class="filters filters--small" role="group">${chipRow("data-order", TXN_SORTS, order, (value) => `rep.${value}`, lang)}</div>
-    ${body}`;
+    ${body}
+    <div class="panel bank-panel">
+      <h2 class="sec">${t("bank.title", lang)}</h2>
+      <p class="hint">${t("bank.help", lang)}</p>
+      <div class="bank-dates">
+        <label class="labelled"><span>${t("bank.from", lang)}</span>
+          <input class="field" type="date" data-bank-from value="${esc(state.report.bankFrom || defaultBankRange(now).from)}" /></label>
+        <label class="labelled"><span>${t("bank.to", lang)}</span>
+          <input class="field" type="date" data-bank-to value="${esc(state.report.bankTo || defaultBankRange(now).to)}" /></label>
+      </div>
+      <div class="duo">
+        ${actionButton("bank-csv", t("bank.csv", lang), "save")}
+        ${actionButton("bank-pdf", t("bank.pdf", lang), "report", "btn--main")}
+      </div>
+    </div>
+    ${actionButton("scan-paper", t("rep.scan", lang), "load", "btn--soft")}`;
 }
 
 export function customerScreenHtml(state, customer) {
@@ -168,6 +189,14 @@ export function customerScreenHtml(state, customer) {
   const txns = state.txns.filter((txn) => txn.customerId === customer.id);
   const undoId = state.undo?.txnId;
   const when = customer.lastActivityAt;
+  const aliases = Array.isArray(customer.aliases) ? customer.aliases : [];
+  const extraInfo =
+    aliases.length || customer.phone
+      ? `<div class="panel panel--compact">
+          ${aliases.length ? `<p class="card-body"><span>${t("cust.nicknamesShort", lang)}</span> <b>${aliases.map(esc).join(", ")}</b></p>` : ""}
+          ${customer.phone ? `<p class="card-body"><span>${t("cust.phone", lang)}</span> <b>${esc(customer.phone)}</b></p>` : ""}
+        </div>`
+      : "";
   return `
     <div class="hero">
       <span class="hero-label">${balanceLabel(customer.balance, lang)}</span>
@@ -181,7 +210,11 @@ export function customerScreenHtml(state, customer) {
       ${actionButton("remind", t("app.reminder", lang), "yaad", "btn--soft", `data-id="${esc(customer.id)}"`)}
       ${actionButton("speak-balance", t("app.hear", lang), "suno", "btn--soft", `data-id="${esc(customer.id)}"`)}
     </div>
-    ${txns.length ? actionButton("send-statement", t("rep.statement", lang), "report", "btn--soft", `data-id="${esc(customer.id)}"`) : ""}
+    ${extraInfo}
+    <div class="duo">
+      ${txns.length ? actionButton("send-statement", t("rep.statement", lang), "report", "btn--soft", `data-id="${esc(customer.id)}"`) : ""}
+      ${actionButton("edit-customer", t("cust.edit", lang), "edit", "btn--soft", `data-id="${esc(customer.id)}"`)}
+    </div>
     <h2 class="sec">${t("cust.history", lang)}</h2>
     ${
       txns.length
@@ -229,7 +262,7 @@ function candidateButtons(list, action, lang) {
     .map(
       (c) => `<button class="candidate" type="button" data-action="${action}" data-id="${esc(c.id)}">
         <span class="av" aria-hidden="true">${esc(initial(c.name))}</span>
-        <span class="candidate-name">${esc(c.name)}${c.note ? ` · ${esc(c.note)}` : ""}</span>
+        <span class="candidate-name">${esc(c.name)}${c.note ? ` · ${esc(c.note)}` : c.aliases?.length ? ` · ${esc(c.aliases[0])}` : ""}</span>
         <span class="candidate-meta ${tone(c.balance)}">${formatRupees(Math.abs(c.balance))} ${balanceLabel(c.balance, lang)}</span>
       </button>`
     )
@@ -437,6 +470,115 @@ function infoView(view, lang) {
   );
 }
 
+function verifyView(view, lang) {
+  return card(
+    "clarify",
+    `<span class="seal accent">${icon("safe")}</span>
+     ${kicker(t("auth.voiceTitle", lang))}
+     <p class="card-body">${tf("auth.voiceSub", { heard: view.heard || "" }, lang)}</p>
+     <form class="ask-form" data-form="voice-auth">
+       <input class="field" name="password" type="password" autocomplete="current-password"
+         placeholder="${esc(plain("auth.password", lang))}" aria-label="${esc(plain("auth.password", lang))}" required />
+       <button class="btn btn--main" type="submit">${t("auth.verify", lang)}</button>
+     </form>
+     ${view.error ? `<p class="set-status set-status--error" role="alert">${esc(view.error)}</p>` : ""}
+     ${button("dismiss", t("app.cancel", lang))}`
+  );
+}
+
+function editCustomerView(view, lang) {
+  const c = view.customer;
+  const aliases = Array.isArray(c.aliases) ? c.aliases.join(", ") : "";
+  return card(
+    "clarify",
+    `${kicker(t("cust.editTitle", lang))}
+     <form class="edit-form" data-form="customer-edit" data-id="${esc(c.id)}">
+       <label class="labelled"><span>${t("cust.name", lang)}</span>
+         <input class="field" name="name" type="text" maxlength="60" value="${esc(c.name)}" required /></label>
+       <label class="labelled"><span>${t("cust.nicknames", lang)}</span>
+         <input class="field" name="aliases" type="text" maxlength="120" value="${esc(aliases)}" autocomplete="off" /></label>
+       <p class="hint">${t("cust.nicknamesHelp", lang)}</p>
+       <label class="labelled"><span>${t("cust.note", lang)}</span>
+         <input class="field" name="note" type="text" maxlength="60" value="${esc(c.note || "")}" autocomplete="off" /></label>
+       <label class="labelled"><span>${t("cust.phone", lang)}</span>
+         <input class="field" name="phone" type="tel" maxlength="20" value="${esc(c.phone || "")}" autocomplete="tel" /></label>
+       <div class="actions">
+         <button class="btn btn--main" type="submit">${icon("done")}${t("cust.save", lang)}</button>
+         ${button("dismiss", t("app.cancel", lang))}
+       </div>
+     </form>`
+  );
+}
+
+function scanView(view, lang) {
+  const stage = view.stage || "pick";
+  if (stage === "working") {
+    return card(
+      "clarify",
+      `<span class="seal accent">${icon("ai")}</span>
+       ${kicker(t("scan.title", lang))}
+       <p class="card-body" aria-live="polite">${t("scan.working", lang)}</p>`
+    );
+  }
+  if (stage === "review" && Array.isArray(view.entries) && view.entries.length) {
+    const rows = view.entries
+      .map(
+        (entry, index) => `<label class="scan-row">
+          <input type="checkbox" data-scan-check="${index}" ${entry.checked === false ? "" : "checked"} />
+          <span class="scan-main">
+            <b>${esc(entry.name)}</b>
+            <small>${esc(
+              [
+                plain(entry.kind === "credit" ? "app.credit" : "app.payment", lang),
+                dateText(entry.at),
+                (entry.items || []).join(", "),
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            )}</small>
+          </span>
+          <b class="${entry.kind === "credit" ? "red" : "green"}">${formatRupees(entry.amount)}</b>
+        </label>`
+      )
+      .join("");
+    return card(
+      "clarify",
+      `<span class="seal accent">${icon("done")}</span>
+       ${kicker(t("scan.title", lang))}
+       <h3 class="card-title">${t("scan.review", lang)}</h3>
+       <p class="card-body">${t("scan.reviewSub", lang)}</p>
+       <div class="scan-list" role="group">${rows}</div>
+       <div class="actions">
+         ${button("scan-import", tf("scan.import", { n: view.entries.length }, lang), { cls: "btn--main", iconName: "done" })}
+         ${button("scan-again", t("scan.again", lang), { iconName: "load" })}
+       </div>
+       ${button("scan-cancel", t("app.cancel", lang))}`
+    );
+  }
+  if (stage === "error") {
+    return card(
+      "error",
+      `<span class="seal warn">${icon("alert")}</span>
+       ${kicker(t("scan.title", lang))}
+       <p class="card-body">${esc(view.message || plain("scan.none", lang))}</p>
+       <div class="actions">
+         ${button("scan-again", t("scan.again", lang), { cls: "btn--main", iconName: "load" })}
+         ${button("scan-cancel", t("app.cancel", lang))}
+       </div>`
+    );
+  }
+  return card(
+    "clarify",
+    `<span class="seal accent">${icon("report")}</span>
+     ${kicker(t("scan.title", lang))}
+     <p class="card-body">${t("scan.help", lang)}</p>
+     <p class="hint hint--icon">${icon("key")}<span>${t("scan.keyHelp", lang)}</span></p>
+     <input class="field scan-file" type="file" accept="image/*" capture="environment" data-scan-file
+       aria-label="${esc(plain("scan.choose", lang))}" />
+     ${button("scan-cancel", t("app.cancel", lang))}`
+  );
+}
+
 const VIEWS = {
   confirm: confirmView,
   held: heldView,
@@ -447,6 +589,9 @@ const VIEWS = {
   share: shareView,
   error: errorView,
   info: infoView,
+  verify: verifyView,
+  editCustomer: editCustomerView,
+  scan: scanView,
 };
 
 export function sheetHtml(view, lang) {

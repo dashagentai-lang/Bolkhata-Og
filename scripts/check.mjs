@@ -57,7 +57,7 @@ const hits = [];
 for (const file of files) {
   const path = join(ROOT, file);
   if (!existsSync(path) || statSync(path).size > 2_000_000) continue;
-  if (/\.(png|jpg|ico|7z|lock)$/.test(file) || file === "package-lock.json") continue;
+  if (/\.(png|jpg|ico|7z|lock|apk|deb|zip)$/.test(file) || file === "package-lock.json") continue;
   const text = readFileSync(path, "utf8");
   for (const [label, re] of PATTERNS) if (re.test(text)) hits.push(`${file}: ${label}`);
 }

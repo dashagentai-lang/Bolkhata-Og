@@ -4,7 +4,9 @@
 
 ### ▶ Live app: **https://bolkhata-ten.vercel.app**
 
-No account. No API key. The ledger stays on your device.
+No account needed to start. No API key needed for the ledger. The ledger stays on your device.
+
+> **Version 2.2 adds:** bank cashflow report (CSV + printable PDF), an **offline Android APK**, optional **photo → ledger scan**, customer **nicknames** with overlap questions and a seamless typing fallback, a **password gate for voice entries**, and optional **local login/password**.
 
 | Home | Check before saving | Reports | Dark mode |
 |---|---|---|---|
@@ -21,6 +23,17 @@ Speak the way you already speak at the counter:
 > “Ramesh ko do kilo chini, 180 rupaye udhaar”
 
 Bol Khata finds the name, amount, items and direction, shows them to you, and saves only what you approve. It reads the new balance aloud, keeps every customer's history, and prepares reminders and reports for WhatsApp or Telegram.
+
+---
+
+## New in 2.2 — the six additions
+
+1. **Bank cashflow report** — Reports → *Bank cashflow report*: choose a date range, **Download CSV** or **Print / Save PDF**. The statement shows credit given (udhaar), payments received (jama), opening/closing outstanding receivables, every entry and customer-wise dues as on the closing date.
+2. **Offline Android APK** — `dist/Bolkhata-Og.apk` (368 KB, Android 7+, package `com.bolkhata.og`) bundles the whole app and serves it from a loopback server inside the app, so the ledger, reports and scanning UI work with no internet. Build it with `android/build.sh` (Android SDK build-tools + JDK 11, no Gradle). See `android/README.md`. Browser speech recognition is not available inside Android WebView — typing always works, and voice works with your own Groq/Gemini/OpenAI key.
+3. **Photo → ledger scan (optional)** — Reports → *Scan paper ledger*: take a photo of a handwritten ledger page. A Gemini or OpenAI key (Settings → Voice and AI) reads the page; you review the extracted rows, untick anything wrong, then **Add N entries**. Rows are saved with `source: "paper"` and the written date when present. No image leaves the device except to the provider whose key you entered.
+4. **Safer voice entry — nicknames, overlap questions, typing fallback** — Customer page → **Edit details** to set nicknames (e.g. `Raju, Ramesh bhaiya`), note and phone. Voice/typed sentences match nicknames too; if a name/nickname matches more than one customer the app asks you to pick. If the mic fails mid-entry, what was heard is carried into the typing box (or an open question stays open) so you can finish by typing without starting over.
+5. **Voice-entry password gate** — Settings → Login & security → *Ask for password before saving a voice entry* (on by default). With a login set, any **voice** credit/payment (or voice question setting up an entry) waits for your password before it can save — so someone else saying “Ramesh ko 500 dedo” cannot record it. Typed entries are unaffected.
+6. **Local login / password** — Settings → Login & security: create a username and password, lock now, change password or remove login. Passwords are stored only as a salted **PBKDF2-SHA-256** hash (120,000 iterations) in this browser; the lock screen appears on launch. This is an app-screen lock, not disk encryption — keep backups.
 
 ---
 

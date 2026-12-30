@@ -1,6 +1,6 @@
 {
   "name": "bol-khata",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "Voice-first Hinglish khata for kirana shopkeepers",
@@ -14,7 +14,8 @@
     "test": "node --test tests/unit/",
     "test:e2e": "node --test tests/e2e/",
     "test:all": "node --test tests/unit/ tests/e2e/",
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "android": "bash android/build.sh"
   },
   "devDependencies": {
     "puppeteer-core": "24.10.2"

@@ -46,10 +46,24 @@ function normalizeName(name) {
 }
 
 /** Strip the derived projection fields before writing a customer record. */
+function cleanAliases(aliases) {
+  const list = Array.isArray(aliases) ? aliases : String(aliases ?? "").split(",");
+  return [
+    ...new Set(
+      list
+        .map((alias) => String(alias ?? "").trim().replace(/\s+/g, " "))
+        .filter(Boolean)
+        .slice(0, 8)
+    ),
+  ];
+}
+
 function customerRecord(customer) {
   const record = { id: customer.id, name: customer.name, createdAt: customer.createdAt };
   if (customer.note) record.note = customer.note;
   if (customer.phone) record.phone = customer.phone;
+  const aliases = cleanAliases(customer.aliases);
+  if (aliases.length) record.aliases = aliases;
   if (customer.example) record.example = true;
   return record;
 }
@@ -99,6 +113,7 @@ export function roster() {
   return state.customers.map((customer) => ({
     id: customer.id,
     name: customer.name,
+    aliases: Array.isArray(customer.aliases) ? customer.aliases : [],
     note: customer.note || "",
     balance: customer.balance,
     lastActivityAt: customer.lastActivityAt,
@@ -107,7 +122,13 @@ export function roster() {
 
 export function findCustomer(name) {
   const target = normalizeName(name);
-  return state.customers.find((customer) => normalizeName(customer.name) === target) || null;
+  return (
+    state.customers.find(
+      (customer) =>
+        normalizeName(customer.name) === target ||
+        (Array.isArray(customer.aliases) && customer.aliases.some((alias) => normalizeName(alias) === target))
+    ) || null
+  );
 }
 
 export function findCustomerById(id) {
@@ -229,39 +250,109 @@ export async function undoLast() {
   return record;
 }
 
+/**
+ * Update customer details (name, nicknames/aliases, note, phone).
+ * Empty fields are removed from the stored record.
+ */
+export async function updateCustomer(id, fields = {}) {
+  const customer = findCustomerById(id);
+  if (!customer) throw new Error("Customer not found");
+  const record = customerRecord(customer);
+
+  if (fields.name !== undefined) {
+    const clean = String(fields.name || "").trim();
+    if (!clean) throw new Error("Name cannot be empty");
+    record.name = clean;
+  }
+  if (fields.note !== undefined) {
+    const clean = String(fields.note || "").trim();
+    if (clean) record.note = clean;
+    else delete record.note;
+  }
+  if (fields.phone !== undefined) {
+    const clean = String(fields.phone || "").trim();
+    if (clean) record.phone = clean;
+    else delete record.phone;
+  }
+  if (fields.aliases !== undefined) {
+    const aliases = cleanAliases(fields.aliases);
+    if (aliases.length) record.aliases = aliases;
+    else delete record.aliases;
+  }
+
+  await repo.putCustomer(record);
+  await reload();
+  return findCustomerById(id);
+}
+
 export async function renameCustomer(id, name) {
   const clean = String(name || "").trim();
   if (!clean) throw new Error("Name cannot be empty");
-  const customer = findCustomerById(id);
-  if (!customer) throw new Error("Customer not found");
-
-  await repo.putCustomer({ ...customerRecord(customer), name: clean });
-  await reload();
+  return updateCustomer(id, { name: clean });
 }
 
 export async function setNote(id, note) {
-  const customer = findCustomerById(id);
-  if (!customer) throw new Error("Customer not found");
-  const clean = String(note || "").trim();
-  const record = customerRecord(customer);
-  if (clean) record.note = clean;
-  else delete record.note;
-
-  await repo.putCustomer(record);
-  await reload();
+  return updateCustomer(id, { note });
 }
 
 export async function setPhone(id, phone) {
-  const customer = findCustomerById(id);
-  if (!customer) throw new Error("Customer not found");
-
-  const record = customerRecord(customer);
-  if (phone) record.phone = phone;
-  else delete record.phone;
-
-  await repo.putCustomer(record);
-  await reload();
+  return updateCustomer(id, { phone });
 }
+
+export async function setAliases(id, aliases) {
+  return updateCustomer(id, { aliases });
+}
+
+/**
+ * Import entries read from a paper ledger (already reviewed and approved).
+ * Creates missing customers, appends transactions in one reload.
+ * @param {Array<{name:string, kind:"credit"|"payment", amount:number, items?:string[], at?:number}>} entries
+ * @returns {Promise<{added:number, newCustomers:number}>}
+ */
+export async function importEntries(entries = []) {
+  const list = Array.isArray(entries) ? entries : [];
+  const lookup = new Map();
+  for (const customer of state.customers) {
+    lookup.set(normalizeName(customer.name), customer);
+    for (const alias of customer.aliases || []) {
+      if (!lookup.has(normalizeName(alias))) lookup.set(normalizeName(alias), customer);
+    }
+  }
+  let added = 0;
+  let newCustomers = 0;
+  for (const entry of list) {
+    if (!entry) continue;
+    const name = String(entry.name || "").trim();
+    const kind = entry.kind === "credit" || entry.kind === "payment" ? entry.kind : null;
+    const amount = Math.round(Number(entry.amount));
+    if (!name || !kind || !Number.isFinite(amount) || amount <= 0 || amount > MAX_IMPORT_AMOUNT) continue;
+
+    const key = normalizeName(name);
+    let customer = lookup.get(key);
+    if (!customer) {
+      customer = { id: uuid(), name, createdAt: Date.now() };
+      await repo.putCustomer(customer);
+      newCustomers += 1;
+    }
+    lookup.set(key, customer);
+    const at = Number.isFinite(entry.at) ? Number(entry.at) : Date.now();
+    await repo.putTxn({
+      id: uuid(),
+      turnId: null,
+      customerId: customer.id,
+      kind,
+      amount,
+      items: Array.isArray(entry.items) ? entry.items.map((item) => String(item).trim()).filter(Boolean).slice(0, 5) : [],
+      at,
+      source: "paper",
+    });
+    added += 1;
+  }
+  if (added) await reload();
+  return { added, newCustomers };
+}
+
+const MAX_IMPORT_AMOUNT = 1000000;
 
 export async function deleteCustomer(id) {
   const txns = txnsFor(id);

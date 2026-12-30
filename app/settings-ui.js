@@ -12,8 +12,9 @@ import { normalizePhone, prettyPhone } from "../lib/phone.js";
 import { escapeHtml as esc } from "../lib/format.js";
 import { icon } from "./icons.js";
 import { loadAppearance, setAppearance, THEMES, effectiveMode } from "./appearance.js";
+import { getAccount, createAccount, changePassword, removeAccount, setVoiceGuard } from "../lib/auth.js";
 
-export const SETTINGS_PAGES = ["root", "voice", "automation", "reports", "appearance", "language", "backup", "privacy"];
+export const SETTINGS_PAGES = ["root", "voice", "automation", "reports", "appearance", "language", "backup", "privacy", "security"];
 
 // Labels are HTML (Hindi with English underneath); status texts stay plain.
 const t = (key, lang) => label(key, {}, lang);
@@ -28,6 +29,7 @@ const PAGE_TITLES = {
   language: "set.language",
   backup: "set.backup",
   privacy: "set.privacyRow",
+  security: "set.security",
 };
 
 /** Native names; the ones not yet built are shown as coming soon. */
@@ -56,6 +58,7 @@ let root;
 let page = "root";
 let chosenMode = null; // the mode the user tapped, until they leave the page
 let pickedSmart = null; // provider tapped in Smart mode before a key exists
+let securityNotice = ""; // status line after a login action
 
 export function getSettings() {
   return settings;
@@ -166,6 +169,7 @@ function rootPage() {
     </ul>
     <h2 class="sec">${t("set.data", L)}</h2>
     <ul class="list">
+      ${navRow("security", "safe", t("set.security", L), getAccount() ? `${t("set.loginOn", L)} · ${esc(getAccount().username)}` : t("set.loginOff", L))}
       ${navRow("backup", "save", t("set.backup", L), t("set.backupSub", L))}
       ${navRow("privacy", "safe", t("set.privacyRow", L), t("set.privacySub", L))}
     </ul>`;
@@ -326,6 +330,70 @@ function privacyPage() {
   return `<div class="panel panel--icon"><span class="seal accent">${icon("safe")}</span><p>${t("set.privacy", lang())}</p></div>`;
 }
 
+function securityPage() {
+  const L = lang();
+  const account = getAccount();
+  const notice = securityNotice
+    ? `<p class="set-status ${securityNotice.startsWith("!") ? "set-status--error" : "set-status--ok"}" role="status">${esc(securityNotice.replace(/^!/, ""))}</p>`
+    : "";
+  if (!account) {
+    return `
+      <div class="panel">
+        <span class="seal accent">${icon("safe")}</span>
+        <p>${t("set.loginHint", L)}</p>
+        ${notice}
+        <form class="edit-form" data-form="security-create" autocomplete="off">
+          <label class="labelled"><span>${t("set.loginUser", L)}</span>
+            <input class="field" name="username" type="text" maxlength="40" autocomplete="username" required /></label>
+          <label class="labelled"><span>${t("set.loginPass", L)}</span>
+            <input class="field" name="password" type="password" minlength="6" autocomplete="new-password" required /></label>
+          <label class="labelled"><span>${t("set.loginConfirm", L)}</span>
+            <input class="field" name="confirm" type="password" minlength="6" autocomplete="new-password" required /></label>
+          <button class="btn btn--main" type="submit" data-act="security-create">${icon("safe")}${t("set.loginSave", L)}</button>
+        </form>
+        <p class="hint hint--icon">${icon("safe")}<span>${t("set.loginHint", L)}</span></p>
+      </div>`;
+  }
+  const guardOn = Boolean(account.voiceGuard);
+  return `
+    <div class="panel">
+      <div class="big-row">
+        <span class="av" aria-hidden="true">${esc(String(account.username || "?").slice(0, 1).toUpperCase())}</span>
+        <div><b>${esc(account.username)}</b><span>${t("set.loginOn", L)}</span></div>
+      </div>
+      ${notice}
+      <button class="btn btn--main" type="button" data-act="lock-now">${icon("safe")}${t("set.lockNow", L)}</button>
+      <div class="opt ${guardOn ? "on" : ""}">
+        <button class="opt-head" type="button" data-act="toggle-voice-guard" aria-pressed="${guardOn}">
+          <span class="badge accent">${icon("mic")}</span>
+          <span class="row-main"><b>${t("set.voiceGuard", L)}</b><span>${t("set.voiceGuardSub", L)}</span></span>
+          <span class="pill ${guardOn ? "green" : "warn"}">${t(guardOn ? "set.voiceGuardOn" : "set.voiceGuardOff", L)}</span>
+        </button>
+      </div>
+      <details class="models">
+        <summary>${t("set.changePass", L)}</summary>
+        <form class="edit-form" data-form="security-change" autocomplete="off">
+          <label class="labelled"><span>${t("set.currentPass", L)}</span>
+            <input class="field" name="current" type="password" autocomplete="current-password" required /></label>
+          <label class="labelled"><span>${t("set.newPass", L)}</span>
+            <input class="field" name="password" type="password" minlength="6" autocomplete="new-password" required /></label>
+          <label class="labelled"><span>${t("set.loginConfirm", L)}</span>
+            <input class="field" name="confirm" type="password" minlength="6" autocomplete="new-password" required /></label>
+          <button class="btn" type="submit">${icon("key")}${t("set.changePass", L)}</button>
+        </form>
+      </details>
+      <details class="models">
+        <summary>${t("set.removeLogin", L)}</summary>
+        <form class="edit-form" data-form="security-remove" autocomplete="off">
+          <label class="labelled"><span>${t("auth.password", L)}</span>
+            <input class="field" name="password" type="password" autocomplete="current-password" required /></label>
+          <button class="btn" type="submit">${icon("close")}${t("set.removeLogin", L)}</button>
+        </form>
+      </details>
+      <p class="hint hint--icon">${icon("safe")}<span>${t("set.loginHint", L)}</span></p>
+    </div>`;
+}
+
 const PAGES = {
   root: rootPage,
   voice: voicePage,
@@ -335,6 +403,7 @@ const PAGES = {
   language: languagePage,
   backup: backupPage,
   privacy: privacyPage,
+  security: securityPage,
 };
 
 export function renderSettings(name = page) {
@@ -536,6 +605,86 @@ async function onClick(event) {
     await hooks.onExport?.();
   } else if (act === "import") {
     root.querySelector("[data-import]").click();
+  } else if (act === "lock-now") {
+    hooks.onLock?.();
+  } else if (act === "toggle-voice-guard") {
+    const account = getAccount();
+    if (account) {
+      setVoiceGuard(!account.voiceGuard);
+      renderSettings();
+    }
+  }
+}
+
+function securityErrorText(code, L) {
+  switch (code) {
+    case "username_required":
+      return plain("set.userShort", L);
+    case "password_short":
+      return plain("set.passShort", L);
+    case "password_mismatch":
+      return plain("set.passMismatch", L);
+    case "wrong_password":
+      return plain("set.wrongPass", L);
+    case "secure_context_required":
+      return plain("set.secureOnly", L);
+    default:
+      return code || plain("set.wrongPass", L);
+  }
+}
+
+async function onSettingsSubmit(event) {
+  const form = event.target.closest("[data-form]");
+  if (!form || !root?.contains(form)) return;
+  event.preventDefault();
+  const data = new FormData(form);
+  const L = lang();
+  const kind = form.dataset.form;
+
+  if (kind === "security-create") {
+    const username = String(data.get("username") || "").trim();
+    const password = String(data.get("password") || "");
+    const confirm = String(data.get("confirm") || "");
+    if (password !== confirm) {
+      securityNotice = "!" + plain("set.passMismatch", L);
+      renderSettings();
+      return;
+    }
+    const result = await createAccount(username, password);
+    if (!result.ok) {
+      securityNotice = "!" + securityErrorText(result.error, L);
+    } else {
+      securityNotice = plain("set.loginDone", L);
+      hooks.onAccountChange?.();
+    }
+    renderSettings();
+    return;
+  }
+
+  if (kind === "security-change") {
+    const current = String(data.get("current") || "");
+    const password = String(data.get("password") || "");
+    const confirm = String(data.get("confirm") || "");
+    if (password !== confirm) {
+      securityNotice = "!" + plain("set.passMismatch", L);
+      renderSettings();
+      return;
+    }
+    const result = await changePassword(current, password);
+    securityNotice = result.ok ? plain("set.passChanged", L) : "!" + securityErrorText(result.error, L);
+    renderSettings();
+    return;
+  }
+
+  if (kind === "security-remove") {
+    const result = await removeAccount(String(data.get("password") || ""));
+    if (result.ok) {
+      securityNotice = plain("set.loginRemoved", L);
+      hooks.onAccountChange?.();
+    } else {
+      securityNotice = "!" + securityErrorText(result.error, L);
+    }
+    renderSettings();
   }
 }
 
@@ -550,4 +699,5 @@ export function initSettingsUI(el, h) {
   root.addEventListener("input", onInput);
   root.addEventListener("change", onChange);
   root.addEventListener("click", onClick);
+  root.addEventListener("submit", onSettingsSubmit);
 }
