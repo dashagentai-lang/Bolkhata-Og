@@ -9,7 +9,7 @@
  * Bump VERSION on every release; old caches are deleted on activate.
  */
 
-const VERSION = "bol-khata-v2.2.0";
+const VERSION = "bol-khata-v2.3.0";
 
 const SHELL = [
   "./",
@@ -52,6 +52,7 @@ const SHELL = [
   "./lib/providers/prompts.js",
   "./lib/providers/openai-compatible.js",
   "./lib/providers/gemini.js",
+  "./lib/providers/opencode.js",
   "./icons/icon.svg",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

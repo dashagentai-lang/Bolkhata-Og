@@ -717,6 +717,7 @@ async function askAi(transcript) {
         model: getModel(settings, provider, "intent"),
         names,
         timeoutMs: AI_TIMEOUT_MS,
+        base: settings.opencodeBase || "",
       });
       return { ai };
     } catch (err) {

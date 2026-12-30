@@ -217,6 +217,7 @@ export function createVoiceController(hooks) {
         model: getModel(settings, provider, "stt"),
         prompt: transcriptionPrompt(hooks.getNames()),
         language: hooks.getLang?.() === "en" ? "en" : "hi",
+        base: settings?.opencodeBase || "",
       });
       if (!isCurrent(t)) return;
       setIdle();

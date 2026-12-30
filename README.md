@@ -35,6 +35,35 @@ Bol Khata finds the name, amount, items and direction, shows them to you, and sa
 5. **Voice-entry password gate** — Settings → Login & security → *Ask for password before saving a voice entry* (on by default). With a login set, any **voice** credit/payment (or voice question setting up an entry) waits for your password before it can save — so someone else saying “Ramesh ko 500 dedo” cannot record it. Typed entries are unaffected.
 6. **Local login / password** — Settings → Login & security: create a username and password, lock now, change password or remove login. Passwords are stored only as a salted **PBKDF2-SHA-256** hash (120,000 iterations) in this browser; the lock screen appears on launch. This is an app-screen lock, not disk encryption — keep backups.
 
+> **Version 2.3 adds OpenCode Go as an AI provider:** speech-to-text (`gemini-4-argon` audio), AI understanding (`deepseek-v4.1-flash` JSON mode) and photo-ledger vision all through one OpenCode key, via a tiny local proxy (`npm run opencode-proxy`, default `http://127.0.0.1:8787/v1`). Spoken replies still use the browser's own `speechSynthesis` — OpenCode Go has no TTS/audio-output model.
+
+---
+
+## OpenCode Go (v2.3)
+
+OpenCode's API is OpenAI-compatible but **sends no CORS headers** and needs a stable
+`x-opencode-session`, so a browser cannot call it directly. The repo includes a
+dependency-free proxy:
+
+```bash
+npm run opencode-proxy     # 127.0.0.1:8787, reads OPENCODE_API_KEY or ~/.config/bolkhata-og/keys.env
+```
+
+1. Start the proxy (on the laptop it is installed as the user service `opencode-proxy.service`).
+2. In the app: **Settings → Voice and AI → OpenCode Go** → paste the key (`oc_sk_…`) → **Save & test**.
+   The proxy URL defaults to `http://127.0.0.1:8787/v1` (editable under the key field).
+3. Use **Smart** (OpenCode for voice + AI) or **Custom**:
+   - STT: `gemini-4-argon` (chat audio, WAV, Hindi/Hinglish works)
+   - Understanding: `deepseek-v4.1-flash` (JSON mode)
+   - Photo scan: `deepseek-v4.1-flash` vision
+   - TTS: browser `speechSynthesis` (OpenCode Go returns text only — no TTS API)
+
+The proxy injects the server-side key from `keys.env` and adds CORS + the session
+header; the browser never needs the raw key in network requests. Its routes are
+`GET /v1/models` and `POST /v1/chat/completions`; `GET /health` shows status.
+For a phone on the same network you would point the proxy URL at an address the
+phone can reach (do not expose an open key-injecting proxy to the internet).
+
 ---
 
 ## Try it in one minute

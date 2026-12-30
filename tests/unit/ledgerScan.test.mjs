@@ -51,6 +51,42 @@ test("scanLedgerImage requires a Gemini/OpenAI key", async () => {
   assert.equal(result.error, "no_vision_key");
 });
 
+test("scanLedgerImage can use OpenCode Go vision through the proxy", async () => {
+  let seen = null;
+  const fetchImpl = async (url, init) => {
+    seen = { url, init, body: JSON.parse(init.body) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                entries: [{ name: "Ramesh", kind: "credit", amount: 180, date: "2026-12-20", items: ["chini"] }],
+              }),
+            },
+          },
+        ],
+      }),
+    };
+  };
+  const settings = {
+    intent: "opencode",
+    keys: { opencode: "oc_sk_test" },
+    opencodeBase: "http://127.0.0.1:8787/v1",
+    models: {},
+  };
+  const result = await scanLedgerImage(IMG, { settings, now: NOW, fetchImpl, names: ["Ramesh"] });
+  assert.equal(result.ok, true);
+  assert.equal(result.provider, "opencode");
+  assert.equal(result.entries[0].amount, 180);
+  assert.equal(seen.url, "http://127.0.0.1:8787/v1/chat/completions");
+  assert.equal(seen.body.model, "deepseek-v4.1-flash");
+  assert.equal(seen.body.messages[0].content[1].type, "image_url");
+  assert.equal(seen.init.headers.Authorization, "Bearer oc_sk_test");
+});
+
 test("scanLedgerImage calls mocked Gemini and parses the reply", async () => {
   let called = null;
   const fetchImpl = async (url, init) => {

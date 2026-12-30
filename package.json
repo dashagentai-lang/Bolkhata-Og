@@ -1,6 +1,6 @@
 {
   "name": "bol-khata",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "description": "Voice-first Hinglish khata for kirana shopkeepers",
@@ -15,6 +15,7 @@
     "test:e2e": "node --test tests/e2e/",
     "test:all": "node --test tests/unit/ tests/e2e/",
     "check": "node scripts/check.mjs",
+    "opencode-proxy": "node scripts/opencode-proxy.mjs",
     "android": "bash android/build.sh"
   },
   "devDependencies": {

@@ -49,6 +49,7 @@ const MODEL_PREFERENCE = {
   gemini: { stt: [/flash-lite/, /flash/], intent: [/flash-lite/, /flash/] },
   groq: { stt: [/whisper-large-v3$/, /whisper/], intent: [/gpt-oss-120b/, /qwen/, /gpt-oss/, /llama/] },
   openai: { stt: [/mini-transcribe/, /transcribe/, /whisper/], intent: [/mini/, /gpt-4o/, /gpt/] },
+  opencode: { stt: [/gemini-4-argon/, /mimo/, /audio/], intent: [/deepseek-v4\.1-flash$/, /deepseek/, /glm/, /gpt/] },
 };
 
 let settings = loadSettings();
@@ -134,6 +135,14 @@ function providerCard(provider, { title = true } = {}) {
           aria-label="${esc(provider.label)} API key" />
         <button class="icon-btn" type="button" data-act="toggle-key" data-id="${provider.id}" aria-label="${esc(plain("set.show", L))}">${icon("eye")}</button>
       </div>
+      ${
+        provider.id === "opencode"
+          ? `<label class="labelled"><span>${t("set.opencodeBase", L)}</span>
+               <input class="field mono" type="text" data-opencode-base value="${esc(settings.opencodeBase || "http://127.0.0.1:8787/v1")}"
+                 placeholder="http://127.0.0.1:8787/v1" autocomplete="off" spellcheck="false" /></label>
+             <p class="hint">${t("set.opencodeBaseHelp", L)}</p>`
+          : ""
+      }
       <div class="actions">
         <button class="btn btn--main" type="button" data-act="test" data-id="${provider.id}" ${key ? "" : "disabled"}>${t("set.test", L)}</button>
         <button class="btn" type="button" data-act="clear" data-id="${provider.id}" ${key ? "" : "disabled"}>${t("set.clear", L)}</button>
@@ -436,7 +445,7 @@ async function testKey(providerId) {
   const smart = (chosenMode || voiceMode()) === "smart";
 
   try {
-    const { models } = await provider.test(key);
+    const { models } = await provider.test(key, { base: settings.opencodeBase || "" });
     const notes = [plain("set.keyOk", L)];
     if (models.length) {
       for (const cap of provider.capabilities) {
@@ -492,6 +501,12 @@ function onInput(event) {
   const phone = event.target.closest("[data-report-phone]");
   if (phone) {
     onPhone(phone);
+    return;
+  }
+  const opencodeBase = event.target.closest("[data-opencode-base]");
+  if (opencodeBase) {
+    settings.opencodeBase = opencodeBase.value.trim();
+    persist();
     return;
   }
   const keyInput = event.target.closest("[data-key]");

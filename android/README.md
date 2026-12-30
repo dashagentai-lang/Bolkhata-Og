@@ -22,9 +22,12 @@ internet connection.
 
 Android WebView does not ship the browser `SpeechRecognition` engine. So the
 free "Browser voice" engine is unavailable inside the APK — typing works, and
-cloud voice works if you add your own Groq / Gemini / OpenAI key in
+cloud voice works if you add your own Groq / Gemini / OpenAI / OpenCode key in
 Settings → Voice and AI (WebView grants microphone access and the app records
-with `MediaRecorder`). The APK requests only `INTERNET` and `RECORD_AUDIO`.
+with `MediaRecorder`). **OpenCode needs its local proxy** (`npm run opencode-proxy`);
+set the proxy URL in Settings to an address the phone can reach. Spoken replies
+use Android's WebView `speechSynthesis`. The APK requests only `INTERNET` and
+`RECORD_AUDIO`.
 
 ## Build
 
