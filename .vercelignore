@@ -6,6 +6,8 @@ node_modules
 tests
 screenshots
 scripts
+android
+dist
 nginx
 Dockerfile
 docker-compose.yml
